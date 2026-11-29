@@ -884,6 +884,57 @@ input:focus,select:focus,textarea:focus{background:#fffdf7!important;}
 @media(prefers-reduced-motion:no-preference){
   .pf-card{transition:box-shadow .2s ease,filter .2s ease;}
 }
+
+/* Classe e Nível separados */
+.class-level-grid{
+  display:grid;
+  grid-template-columns:minmax(0,1fr) 138px;
+  gap:10px;
+  align-items:end;
+  margin-bottom:8px;
+}
+.level-control{
+  display:grid;
+  grid-template-columns:36px minmax(0,1fr) 36px;
+  gap:4px;
+  align-items:stretch;
+}
+.level-btn{
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  padding:0;
+  min-height:42px;
+  border-radius:4px;
+  border:1.5px solid #c8962e;
+  background:linear-gradient(180deg,#a2201f 0%,#6e0f12 60%,#43080a 100%);
+  color:#f6d77c;
+  font-family:'Cinzel',Georgia,serif;
+  font-size:20px;
+  font-weight:700;
+  line-height:1;
+  cursor:pointer;
+  box-shadow:inset 0 1px 0 rgba(255,220,150,.35),0 2px 5px rgba(0,0,0,.45);
+  transition:filter .12s ease,transform .08s ease;
+}
+.level-btn:hover{filter:brightness(1.15);}
+.level-btn:active{transform:scale(.95);}
+.level-control input[type="number"]{
+  text-align:center;
+  padding:8px 4px!important;
+  font-family:'Cinzel',Georgia,serif!important;
+  font-weight:700!important;
+  -moz-appearance:textfield;
+}
+.level-control input[type="number"]::-webkit-outer-spin-button,
+.level-control input[type="number"]::-webkit-inner-spin-button{
+  -webkit-appearance:none;
+  margin:0;
+}
+@media(max-width:350px){
+  .class-level-grid{grid-template-columns:1fr;}
+}
+.grid-2{align-items:end;}
 </style>
 </head>
 <body>
@@ -931,15 +982,23 @@ input:focus,select:focus,textarea:focus{background:#fffdf7!important;}
           <input type="text" data-field="tendencia" placeholder="Ex: Neutro">
         </div>
       </div>
-      <div class="grid-2" style="margin-bottom:8px;">
+      <div class="class-level-grid">
         <div>
-          <label class="pf-label">Jogador</label>
-          <input type="text" data-field="jogador" placeholder="Seu nome">
+          <label class="pf-label" for="field_classe">Classe</label>
+          <input type="text" id="field_classe" data-field="classe" placeholder="Ex: Clériga">
         </div>
         <div>
-          <label class="pf-label">Classe e Nível</label>
-          <input type="text" data-field="classe_nivel" placeholder="Ex: Clériga 1">
+          <label class="pf-label" for="field_nivel">Nível</label>
+          <div class="level-control">
+            <button type="button" class="level-btn" id="btnLevelMinus" onclick="stepLevel(-1)" aria-label="Diminuir nível">−</button>
+            <input type="number" id="field_nivel" data-field="nivel" min="1" max="99" step="1" inputmode="numeric" value="1" aria-label="Nível da classe">
+            <button type="button" class="level-btn" id="btnLevelPlus" onclick="stepLevel(1)" aria-label="Aumentar nível">+</button>
+          </div>
         </div>
+      </div>
+      <div style="margin-bottom:8px;">
+        <label class="pf-label">Jogador</label>
+        <input type="text" data-field="jogador" placeholder="Seu nome">
       </div>
       <div class="grid-2" style="margin-bottom:8px;">
         <div>
@@ -1545,10 +1604,18 @@ const OFFICIAL_SKILLS = [
 ];
 
 const STORAGE_KEY = 'pathfinder_1e_sheet_v3';
+const IDB_NAME = 'pathfinder_offline_sheets_db';
+const IDB_STORE = 'sheets';
+
+function generateSheetId() {
+  return 'pf_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8);
+}
 
 let state = {
+  sheetId: generateSheetId(),
+  updatedAt: 0,
   portrait: '',
-  fields: {},
+  fields: { nivel: '1' },
   abilities: {
     for: { score: 10, temp: '' },
     des: { score: 10, temp: '' },
@@ -1617,12 +1684,97 @@ function getEffectiveMod(attrId) {
   return calcMod(ab.score);
 }
 
+function clampLevel(val) {
+  const n = parseInt(String(val ?? '').trim(), 10);
+  if (isNaN(n) || n < 1) return 1;
+  if (n > 99) return 99;
+  return n;
+}
+
+function migrateLegacyClassLevel(fields) {
+  if (!fields || typeof fields !== 'object') return;
+  const hasClasse = typeof fields.classe === 'string' && fields.classe.trim() !== '';
+  const hasNivel = fields.nivel !== undefined && String(fields.nivel).trim() !== '';
+  if (!hasClasse && !hasNivel && typeof fields.classe_nivel === 'string' && fields.classe_nivel.trim() !== '') {
+    const raw = fields.classe_nivel.trim();
+    const match = raw.match(/^(.*?)(?:\s*(?:nv\.?|nível|nivel|lv\.?)?\s*(\d+))$/i);
+    if (match) {
+      fields.classe = (match[1] || '').trim();
+      fields.nivel = String(clampLevel(match[2]));
+    } else {
+      fields.classe = raw;
+      fields.nivel = '1';
+    }
+  }
+  if (fields.nivel === undefined || String(fields.nivel).trim() === '') {
+    fields.nivel = '1';
+  } else {
+    fields.nivel = String(clampLevel(fields.nivel));
+  }
+}
+
+function stepLevel(delta) {
+  const current = clampLevel(state.fields.nivel);
+  const next = clampLevel(current + delta);
+  state.fields.nivel = String(next);
+  const input = document.getElementById('field_nivel');
+  if (input) input.value = String(next);
+  saveState();
+}
+
+function getSheetStorageKey(sheetId) {
+  return sheetId ? `${STORAGE_KEY}:${sheetId}` : STORAGE_KEY;
+}
+
+function openSheetDB() {
+  return new Promise((resolve, reject) => {
+    if (typeof indexedDB === 'undefined') return reject(new Error('IndexedDB indisponível'));
+    const req = indexedDB.open(IDB_NAME, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(IDB_STORE)) {
+        db.createObjectStore(IDB_STORE);
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+function saveStateToIDB(key, payload) {
+  openSheetDB().then(db => {
+    try {
+      const tx = db.transaction(IDB_STORE, 'readwrite');
+      tx.objectStore(IDB_STORE).put(payload, key);
+      tx.objectStore(IDB_STORE).put(payload, STORAGE_KEY);
+    } catch (e) {}
+  }).catch(() => {});
+}
+
+function loadStateFromIDB(key) {
+  return openSheetDB().then(db => new Promise(resolve => {
+    try {
+      const tx = db.transaction(IDB_STORE, 'readonly');
+      const req = tx.objectStore(IDB_STORE).get(key);
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => resolve(null);
+    } catch (e) {
+      resolve(null);
+    }
+  })).catch(() => null);
+}
+
 function saveState() {
+  if (!state.sheetId) state.sheetId = generateSheetId();
+  state.updatedAt = Date.now();
+  const serialized = JSON.stringify(state);
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    localStorage.setItem(getSheetStorageKey(state.sheetId), serialized);
+    localStorage.setItem(STORAGE_KEY, serialized);
   } catch (e) {
     console.warn('Falha ao salvar no localStorage:', e);
   }
+  saveStateToIDB(getSheetStorageKey(state.sheetId), serialized);
 }
 
 /* Portrait Handlers */
@@ -2311,12 +2463,33 @@ function bindGenericFields() {
     if (state.fields[key] !== undefined) {
       el.value = state.fields[key];
     }
+    if (el.dataset.bound === '1') return;
+    el.dataset.bound = '1';
     el.addEventListener('input', () => {
+      if (key === 'nivel') {
+        const digitsOnly = String(el.value).replace(/[^0-9]/g, '');
+        if (digitsOnly === '') {
+          state.fields[key] = '';
+          return;
+        }
+        const clamped = String(clampLevel(digitsOnly));
+        if (el.value !== clamped) el.value = clamped;
+        state.fields[key] = clamped;
+        saveState();
+        return;
+      }
       state.fields[key] = el.value;
       recalcAll();
       saveState();
     });
     el.addEventListener('change', () => {
+      if (key === 'nivel') {
+        const clamped = String(clampLevel(el.value));
+        el.value = clamped;
+        state.fields[key] = clamped;
+        saveState();
+        return;
+      }
       state.fields[key] = el.value;
       recalcAll();
       saveState();
@@ -2342,7 +2515,7 @@ function importJSON(e) {
   reader.onload = function(evt) {
     try {
       const loaded = JSON.parse(evt.target.result);
-      state = { ...state, ...loaded };
+      mergeIntoState(loaded);
       initAll();
       saveState();
       showToast('Ficha carregada com sucesso!');
@@ -2353,37 +2526,188 @@ function importJSON(e) {
   reader.readAsText(file);
 }
 
+function serializeStateForScript(obj) {
+  return JSON.stringify(obj)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+}
+
+function buildExportFilename(name) {
+  const base = String(name || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return `${base || 'ficha-pathfinder'}-offline.html`;
+}
+
+function downloadBlob(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.style.display = 'none';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
+}
+
+function isIOSDevice() {
+  const ua = navigator.userAgent || '';
+  return /iP(hone|ad|od)/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+}
+
+function syncAllGenericFields() {
+  document.querySelectorAll('[data-field]').forEach(el => {
+    const key = el.dataset.field;
+    if (!key) return;
+    if (key === 'nivel') {
+      const clamped = String(clampLevel(el.value));
+      el.value = clamped;
+      state.fields[key] = clamped;
+    } else {
+      state.fields[key] = el.value;
+    }
+  });
+}
+
 function exportHTMLWithData() {
+  syncAllGenericFields();
+  saveState();
+
   const docClone = document.documentElement.cloneNode(true);
   const embedded = docClone.querySelector('#embeddedStateScript');
   if (embedded) {
-    embedded.textContent = JSON.stringify(state);
+    embedded.textContent = serializeStateForScript(state);
   }
+
+  // Remover eventuais scripts externos de desenvolvimento se existirem
+  docClone.querySelectorAll('script[src*="/@vite"], script[type="module"][src]').forEach(s => s.remove());
+
+  // Limpar estados visuais transitórios no arquivo exportado
+  const toastClone = docClone.querySelector('#toast');
+  if (toastClone) {
+    toastClone.style.display = 'none';
+    toastClone.textContent = '';
+  }
+  const searchClone = docClone.querySelector('#skillSearch');
+  if (searchClone) {
+    searchClone.value = '';
+    searchClone.removeAttribute('value');
+  }
+  docClone.querySelectorAll('.skill-row').forEach(row => { row.style.display = ''; });
+
+  const charDisplayName = (state.fields.nome_personagem || '').trim();
+  const titleClone = docClone.querySelector('title');
+  if (titleClone) {
+    titleClone.textContent = charDisplayName
+      ? `${charDisplayName} - Ficha Pathfinder RPG`
+      : 'Pathfinder RPG - Ficha de Personagem';
+  }
+
   const fullHtml = '<!DOCTYPE html>\n' + docClone.outerHTML;
   const blob = new Blob([fullHtml], { type: 'text/html;charset=utf-8' });
-  const a = document.createElement('a');
-  const charName = (state.fields.nome_personagem || 'ficha-pathfinder').toLowerCase().replace(/[^a-z0-9_-]/g, '_');
-  a.href = URL.createObjectURL(blob);
-  a.download = `${charName}.html`;
-  a.click();
-  showToast('HTML pronto para gerar seu APK!');
+  const filename = buildExportFilename(charDisplayName);
+
+  if (isIOSDevice() && typeof File !== 'undefined' && navigator.canShare) {
+    const file = new File([blob], filename, { type: 'text/html' });
+    if (navigator.canShare({ files: [file] })) {
+      navigator.share({ files: [file], title: filename }).then(() => {
+        showToast('Ficha HTML pronta para salvar no celular!');
+      }).catch(err => {
+        if (err && err.name === 'AbortError') return;
+        downloadBlob(blob, filename);
+        showToast('Ficha HTML offline baixada!');
+      });
+      return;
+    }
+  }
+
+  downloadBlob(blob, filename);
+  showToast('Ficha HTML offline baixada com seus dados!');
+}
+
+function mergeIntoState(loaded) {
+  if (!loaded || typeof loaded !== 'object') return;
+  state = {
+    ...state,
+    ...loaded,
+    sheetId: loaded.sheetId || state.sheetId || generateSheetId(),
+    fields: { ...(state.fields || {}), ...(loaded.fields || {}) },
+    abilities: { ...(state.abilities || {}), ...(loaded.abilities || {}) },
+    saves: { ...(state.saves || {}), ...(loaded.saves || {}) }
+  };
+  migrateLegacyClassLevel(state.fields);
+}
+
+function pickPreferredState(embedded, saved) {
+  if (embedded && saved) {
+    const sameSheet = !embedded.sheetId || !saved.sheetId || embedded.sheetId === saved.sheetId;
+    const savedTs = Number(saved.updatedAt) || 0;
+    const embeddedTs = Number(embedded.updatedAt) || 0;
+    if (sameSheet && savedTs > embeddedTs) {
+      return saved;
+    }
+    return embedded;
+  }
+  return embedded || saved || null;
 }
 
 function loadInitialState() {
+  let embeddedState = null;
   const embeddedEl = document.getElementById('embeddedStateScript');
   if (embeddedEl && embeddedEl.textContent && embeddedEl.textContent.trim() !== 'null') {
     try {
       const parsed = JSON.parse(embeddedEl.textContent);
-      if (parsed) state = { ...state, ...parsed };
+      if (parsed && typeof parsed === 'object') embeddedState = parsed;
     } catch (e) {}
   }
+
+  let savedState = null;
   try {
-    const saved = localStorage.getItem(STORAGE_KEY);
-    if (saved) {
-      const parsedSaved = JSON.parse(saved);
-      state = { ...state, ...parsedSaved };
+    const preferredKey = embeddedState && embeddedState.sheetId
+      ? getSheetStorageKey(embeddedState.sheetId)
+      : STORAGE_KEY;
+    const raw = localStorage.getItem(preferredKey) || (!embeddedState ? localStorage.getItem(STORAGE_KEY) : null);
+    if (raw) {
+      const parsedSaved = JSON.parse(raw);
+      if (parsedSaved && typeof parsedSaved === 'object') savedState = parsedSaved;
     }
   } catch (e) {}
+
+  const chosen = pickPreferredState(embeddedState, savedState);
+  if (chosen) {
+    mergeIntoState(chosen);
+  } else {
+    migrateLegacyClassLevel(state.fields);
+  }
+
+  // Garantir que os dados embutidos já fiquem salvos no celular para futuras sessões offline
+  if (embeddedState && chosen === embeddedState) {
+    try {
+      const serialized = JSON.stringify(state);
+      localStorage.setItem(getSheetStorageKey(state.sheetId), serialized);
+      localStorage.setItem(STORAGE_KEY, serialized);
+      saveStateToIDB(getSheetStorageKey(state.sheetId), serialized);
+    } catch (e) {}
+  }
+
+  // Verificar backup em IndexedDB caso o navegador móvel tenha limpo o localStorage
+  const idbKey = getSheetStorageKey(state.sheetId);
+  loadStateFromIDB(idbKey).then(rawIdb => {
+    if (!rawIdb) return;
+    try {
+      const parsedIdb = JSON.parse(rawIdb);
+      if (parsedIdb && (Number(parsedIdb.updatedAt) || 0) > (Number(state.updatedAt) || 0)) {
+        mergeIntoState(parsedIdb);
+        initAll();
+      }
+    } catch (e) {}
+  });
 }
 
 function initAll() {
@@ -2401,6 +2725,17 @@ function initAll() {
   renderDomainsAndSpells();
   recalcAll();
 }
+
+window.addEventListener('pagehide', () => {
+  syncAllGenericFields();
+  saveState();
+});
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') {
+    syncAllGenericFields();
+    saveState();
+  }
+});
 
 loadInitialState();
 initAll();
